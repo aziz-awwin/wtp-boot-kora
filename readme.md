@@ -14,7 +14,7 @@ We need a **first-come, first-served (FCFS) queue system** where:
 
 ## 2. Context
 
-- **Platform:** WhatsApp group (existing group "Foot 🥅🥅", 24 members)
+- **Platform:** WhatsApp group (existing group "Foot 🥅🥅", X members)
 - **Interaction mode:** All commands and responses are **public in the group** — full transparency, no private DMs
 - **Admin:** One admin controls the match lifecycle
 - **Scale:** 24 players max, one active match at a time
@@ -194,7 +194,7 @@ YOUR SERVER (OCI Always Free VM — 84.235.169.237)
 - **Provider:** Oracle Cloud Infrastructure (OCI) Always Free Tier
 - **Shape:** VM.Standard.E2.1.Micro (1 OCPU, 1GB RAM, 0.48 Gbps)
 - **OS:** Canonical Ubuntu 22.04 LTS (build 2026.06.29-0)
-- **Public IP:** 84.235.169.237
+- **Public IP:** ip
 - **Region:** Middle East
 - **VCN:** vcn-20250614-1419-elk (root compartment)
 - **Always on** — no cold starts (critical for Meta webhooks)
