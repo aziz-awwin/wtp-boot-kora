@@ -2,7 +2,7 @@
 
 ## 1. Problem Statement
 
-We have a WhatsApp group of 24 members used for football planning.  
+We have a WhatsApp group of  members used for football planning.  
 When a match is announced with N spots (e.g. 10 or 20), more players than available spots may want to join.
 
 We need a **first-come, first-served (FCFS) queue system** where:
