@@ -1,9 +1,4 @@
-"""Command parsing and football queue business logic.
-
-This module is intentionally independent from WhatsApp. ``process_command``
-returns the group messages that should be sent, which lets us test all queue
-logic before wiring it to Meta's API in Step 6.
-"""
+"""Command parsing and football queue business logic."""
 
 from __future__ import annotations
 
@@ -11,6 +6,7 @@ from datetime import datetime
 import sqlite3
 
 import database
+from scheduler import cancel_scheduled_job, schedule_match_end
 
 
 ADMIN_ONLY_COMMANDS = {"!create", "!close", "!capacity", "!remove"}
@@ -25,11 +21,7 @@ def process_command(
     *,
     now: datetime | None = None,
 ) -> list[str]:
-    """Process one command and return zero or more group reply messages.
-
-    Returning a list supports commands such as ``!close`` that can produce a
-    waiting-list notice followed by the final lineup.
-    """
+    """Process one command and return zero or more group reply messages."""
     command_text = text.strip()
     if not command_text.startswith("!"):
         return []
@@ -89,6 +81,8 @@ def _create_match(args: list[str], now: datetime) -> list[str]:
         if database.get_match(conn) is not None:
             return ["A match is already open. Use !close or !cancel first."]
         database.create_match(conn, capacity, match_time)
+
+    schedule_match_end(match_time)
 
     return [
         "✅ Match created! "
@@ -173,6 +167,7 @@ def _cancel_match() -> list[str]:
             return ["No active match."]
         database.delete_match_data(conn)
 
+    cancel_scheduled_job()
     return ["❌ Match cancelled by admin."]
 
 
@@ -190,6 +185,8 @@ def _close_match(args: list[str]) -> list[str]:
         waiting = database.list_registrations(conn, "WAITING")
         confirmed = database.list_registrations(conn, "CONFIRMED")
         database.update_match_status(conn, "CLOSED")
+
+    cancel_scheduled_job()
 
     messages: list[str] = []
     if waiting:
@@ -302,7 +299,6 @@ def _show_status(args: list[str]) -> list[str]:
         match = database.get_match(conn)
         if match is None:
             return ["No active match."]
-
         confirmed = database.list_registrations(conn, "CONFIRMED")
         waiting = database.list_registrations(conn, "WAITING")
 
@@ -323,7 +319,6 @@ def _show_status(args: list[str]) -> list[str]:
         lines.append("None")
 
     lines.extend(["", f"⏳ Waiting list ({len(waiting)}):"])
-
     if waiting:
         lines.extend(
             f"{index}. {_row_name(row)} ({_phone_label(row['phone_number'])})"
@@ -346,7 +341,6 @@ def _phone_label(phone_number: str) -> str:
 def _player_name(display_name: str | None, phone_number: str) -> str:
     if display_name and display_name.strip():
         return display_name.strip()
-
     return _phone_label(phone_number)
 
 

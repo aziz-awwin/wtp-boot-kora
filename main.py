@@ -1,23 +1,18 @@
-"""Phase 1 FastAPI server for testing bot commands without WhatsApp."""
+"""FastAPI server for local testing and Meta WhatsApp webhooks."""
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime
-import os
-from pathlib import Path
 
-import database
-from bot import process_command
-from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-
-BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env")
-
-ADMIN_NUMBER = os.getenv("ADMIN_NUMBER", "").strip()
+import database
+import whatsapp
+from bot import process_command
+from config import settings
+from scheduler import scheduler
 
 
 class CommandRequest(BaseModel):
@@ -36,16 +31,20 @@ class CommandResponse(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize the database when the FastAPI application starts."""
-    if not ADMIN_NUMBER:
-        raise RuntimeError("ADMIN_NUMBER is missing from the .env file.")
-
+    """Initialize SQLite and start APScheduler."""
     database.init_db()
+
+    if not scheduler.running:
+        scheduler.start()
+
     yield
+
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
 
 
 app = FastAPI(
-    title="WhatsApp Football Queue Bot - Phase 1",
+    title="WhatsApp Football Queue Bot",
     lifespan=lifespan,
 )
 
@@ -58,20 +57,19 @@ def health() -> dict[str, str]:
 
 @app.post("/command", response_model=CommandResponse)
 def command(payload: CommandRequest) -> CommandResponse:
-    """Run one bot command without sending anything to WhatsApp."""
+    """Run one bot command without receiving it from WhatsApp."""
     messages = process_command(
         phone_number=payload.phone_number,
         display_name=payload.display_name,
         text=payload.text,
-        admin_number=ADMIN_NUMBER,
+        admin_number=settings.admin_number,
     )
-
     return CommandResponse(messages=messages)
 
 
 @app.get("/match")
-def get_match_state():
-    """Return the current match and queue state."""
+def get_match_state() -> dict[str, object | None]:
+    """Return the current match and queue state without modifying it."""
     conn = database.get_connection()
 
     try:
@@ -80,25 +78,14 @@ def get_match_state():
         if match is None:
             return {"match": None}
 
-        confirmed_rows = database.list_registrations(
-            conn,
-            "CONFIRMED",
-        )
-
-        waiting_rows = database.list_registrations(
-            conn,
-            "WAITING",
-        )
-
-        match_time = datetime.fromisoformat(
-            match["match_time"],
-        )
+        confirmed_rows = database.list_registrations(conn, "CONFIRMED")
+        waiting_rows = database.list_registrations(conn, "WAITING")
+        match_time = datetime.fromisoformat(match["match_time"])
 
         confirmed = [
             row["display_name"] or row["phone_number"]
             for row in confirmed_rows
         ]
-
         waiting = [
             row["display_name"] or row["phone_number"]
             for row in waiting_rows
@@ -113,6 +100,77 @@ def get_match_state():
             "confirmed": confirmed,
             "waiting": waiting,
         }
-
     finally:
         conn.close()
+
+
+@app.get("/webhook")
+def verify_webhook(
+    mode: str | None = Query(default=None, alias="hub.mode"),
+    verify_token: str | None = Query(default=None, alias="hub.verify_token"),
+    challenge: str | None = Query(default=None, alias="hub.challenge"),
+) -> Response:
+    """Verify the webhook callback URL for Meta."""
+    if mode == "subscribe" and verify_token == settings.verify_token:
+        return Response(content=challenge or "", media_type="text/plain")
+
+    raise HTTPException(status_code=403, detail="Webhook verification failed.")
+
+
+@app.post("/webhook")
+async def receive_webhook(request: Request) -> dict[str, str]:
+    """Process incoming WhatsApp text messages and send bot replies."""
+    payload = await request.json()
+
+    for phone_number, display_name, text in _extract_text_messages(payload):
+        if not text.strip().startswith("!"):
+            continue
+
+        replies = process_command(
+            phone_number=phone_number,
+            display_name=display_name,
+            text=text,
+            admin_number=settings.admin_number,
+        )
+
+        for reply in replies:
+            whatsapp.send_message(reply)
+
+    return {"status": "ok"}
+
+
+def _extract_text_messages(
+    payload: dict,
+) -> list[tuple[str, str | None, str]]:
+    """Extract sender, display name, and body from Meta webhook payloads."""
+    extracted: list[tuple[str, str | None, str]] = []
+
+    for entry in payload.get("entry", []):
+        for change in entry.get("changes", []):
+            value = change.get("value", {})
+
+            names_by_id = {
+                contact.get("wa_id"): contact.get("profile", {}).get("name")
+                for contact in value.get("contacts", [])
+                if contact.get("wa_id")
+            }
+
+            for message in value.get("messages", []):
+                if message.get("type") != "text":
+                    continue
+
+                phone_number = message.get("from")
+                text = message.get("text", {}).get("body")
+
+                if not phone_number or not isinstance(text, str):
+                    continue
+
+                extracted.append(
+                    (
+                        phone_number,
+                        names_by_id.get(phone_number),
+                        text,
+                    )
+                )
+
+    return extracted
