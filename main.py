@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime
 import os
 from pathlib import Path
 
+import database
+from bot import process_command
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
-
-from bot import process_command
-from database import init_db
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI):
     if not ADMIN_NUMBER:
         raise RuntimeError("ADMIN_NUMBER is missing from the .env file.")
 
-    init_db()
+    database.init_db()
     yield
 
 
@@ -65,4 +65,54 @@ def command(payload: CommandRequest) -> CommandResponse:
         text=payload.text,
         admin_number=ADMIN_NUMBER,
     )
+
     return CommandResponse(messages=messages)
+
+
+@app.get("/match")
+def get_match_state():
+    """Return the current match and queue state."""
+    conn = database.get_connection()
+
+    try:
+        match = database.get_match(conn)
+
+        if match is None:
+            return {"match": None}
+
+        confirmed_rows = database.list_registrations(
+            conn,
+            "CONFIRMED",
+        )
+
+        waiting_rows = database.list_registrations(
+            conn,
+            "WAITING",
+        )
+
+        match_time = datetime.fromisoformat(
+            match["match_time"],
+        )
+
+        confirmed = [
+            row["display_name"] or row["phone_number"]
+            for row in confirmed_rows
+        ]
+
+        waiting = [
+            row["display_name"] or row["phone_number"]
+            for row in waiting_rows
+        ]
+
+        return {
+            "match": {
+                "capacity": match["capacity"],
+                "status": match["status"],
+                "match_time": match_time.strftime("%H:%M"),
+            },
+            "confirmed": confirmed,
+            "waiting": waiting,
+        }
+
+    finally:
+        conn.close()
