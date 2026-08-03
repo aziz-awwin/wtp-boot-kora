@@ -242,19 +242,23 @@ pip install fastapi uvicorn requests apscheduler
 
 ---
 
-## 14. Project Structure (To Be Implemented)
+## 14. Current Project Structure (Phase 1)
 
 ```
 wtp-bot/
-├── main.py           # FastAPI app entry point
-├── database.py       # SQLite connection + init_db() + all CRUD
-├── bot.py            # Command parser + all business logic
-├── whatsapp.py       # Meta API calls (send_message)
-├── scheduler.py      # APScheduler setup + match_time auto-delete job
+├── main.py           # Phase 1 FastAPI test API
+├── database.py       # SQLite connection, schema, and queue operations
+├── bot.py            # Command parser and business logic
+├── whatsapp.py       # Meta API integration (deferred during Phase 1)
+├── scheduler.py      # APScheduler integration (not implemented yet)
 ├── config.py         # Load .env variables
-├── .env              # Secrets (never commit)
+├── simulate.sh       # End-to-end local match simulation
+├── .env              # Secrets and ADMIN_NUMBER (never commit)
 └── requirements.txt  # fastapi uvicorn requests apscheduler python-dotenv
 ```
+
+The simulation file may also be named `simulate_match.sh`. The examples below
+use `simulate.sh`.
 
 ---
 
@@ -268,18 +272,242 @@ GROUP_ID=              # WhatsApp group ID
 ADMIN_NUMBER=          # Admin's phone number (e.g. 212XXXXXXXXX)
 ```
 
+For Phase 1 API testing, only `ADMIN_NUMBER` is required. The number must be
+stored without `+`, spaces, or dashes.
+
+Example:
+
+```dotenv
+ADMIN_NUMBER=212600000000
+```
+
 ---
 
-## 16. Implementation Order (Next Steps)
+## 16. Phase 1 Testing API
+
+Phase 1 exposes a small HTTP API so the command and database logic can be tested
+before connecting the project to WhatsApp.
+
+Start the server from the project directory:
+
+```bash
+cd ~/wtp-bot
+source venv/bin/activate
+uvicorn main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Interactive FastAPI documentation is available at:
+
+```
+http://127.0.0.1:8000/docs
+```
+
+### `GET /health`
+
+Checks whether the FastAPI server is running.
+
+Request:
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+Response:
+
+```json
+{
+  "status": "ok"
+}
+```
+
+### `POST /command`
+
+Simulates a WhatsApp command without calling the Meta API.
+
+Request body:
+
+```json
+{
+  "phone_number": "212600000001",
+  "display_name": "Youssef",
+  "text": "!join"
+}
+```
+
+Example request:
+
+```bash
+curl -X POST http://127.0.0.1:8000/command \
+  -H "Content-Type: application/json" \
+  -d '{
+    "phone_number": "212600000001",
+    "display_name": "Youssef",
+    "text": "!join"
+  }'
+```
+
+Response:
+
+```json
+{
+  "messages": [
+    "✅ Youssef confirmed! Spot 1/3 taken."
+  ]
+}
+```
+
+The endpoint passes the request to `bot.process_command()` and returns the
+generated group messages as a JSON list. Admin commands only succeed when
+`phone_number` exactly matches the backend `ADMIN_NUMBER`.
+
+### `GET /match`
+
+Returns the current match and queue state. This endpoint is read-only and does
+not require authentication.
+
+Example request:
+
+```bash
+curl http://127.0.0.1:8000/match
+```
+
+Response when a match exists:
+
+```json
+{
+  "match": {
+    "capacity": 3,
+    "status": "OPEN",
+    "match_time": "19:00"
+  },
+  "confirmed": [
+    "Youssef",
+    "Omar",
+    "Hassan"
+  ],
+  "waiting": [
+    "Karim"
+  ]
+}
+```
+
+Confirmed and waiting players are returned in `sequence_number` order. When a
+player has no display name, their phone number is returned instead.
+
+Response when no match exists:
+
+```json
+{
+  "match": null
+}
+```
+
+---
+
+## 17. Local Match Simulation Script
+
+`simulate.sh` performs an end-to-end Phase 1 test against a running FastAPI
+server. It sends real HTTP requests to `/health`, `/command`, and `/match`, then
+compares every response with an expected JSON result.
+
+### Simulated Flow
+
+1. Check server health.
+2. Delete any existing active or closed test match.
+3. Create a three-player match.
+4. Register Youssef, Omar, and Hassan as confirmed.
+5. Add Karim to the waiting queue.
+6. Verify the full match state through `GET /match`.
+7. Cancel Omar and verify that Karim is promoted automatically.
+8. Close the match and verify the final lineup.
+9. Delete the test match.
+10. Verify that `GET /match` returns `{"match": null}`.
+
+The current script performs 14 checks and prints `PASS` or `FAIL` for each one.
+
+### Requirements
+
+- macOS or Linux
+- Bash
+- Python 3
+- The Phase 1 FastAPI server already running
+- The same `ADMIN_NUMBER` used by the backend
+
+### Run the Script
+
+Make it executable once:
+
+```bash
+chmod +x simulate.sh
+```
+
+Run it from the project directory, where `.env` is available:
+
+```bash
+./simulate.sh
+```
+
+The script first checks the `ADMIN_NUMBER` environment variable. If it is not
+set, it looks for `ADMIN_NUMBER` in a `.env` file located in the same directory
+as the script.
+
+It can also be supplied directly:
+
+```bash
+ADMIN_NUMBER=212600000000 ./simulate.sh
+```
+
+The value must exactly match the number loaded by the running FastAPI server.
+If the numbers differ, admin commands return:
+
+```json
+{
+  "messages": [
+    "Admin command only."
+  ]
+}
+```
+
+After changing the backend `.env`, restart Uvicorn so the server reloads the
+new admin number.
+
+Optional settings:
+
+```bash
+BASE_URL=http://127.0.0.1:8000 \
+MATCH_TIME=19:00 \
+ADMIN_NUMBER=212600000000 \
+./simulate.sh
+```
+
+Successful output ends with:
+
+```text
+====================
+Tests:  14
+Passed: 14
+Failed: 0
+====================
+All checks passed.
+```
+
+The script attempts cleanup before and after the simulation so test data does
+not remain in SQLite.
+
+---
+
+## 18. Implementation Order (Next Steps)
 
 | Step | File | Status |
 |---|---|---|
-| 1 | Project structure + requirements.txt + config.py | ⏳ |
-| 2 | database.py — SQLite connection + init_db() + CRUD | ⏳ |
-| 3 | whatsapp.py — send_message() function | ⏳ |
-| 4 | bot.py — command parser + all business logic | ⏳ |
+| 1 | Project structure + requirements.txt + config.py | ✅ Complete |
+| 2 | database.py — SQLite connection + init_db() + CRUD | ✅ Complete |
+| 3 | whatsapp.py — send_message() function | ⏸ Deferred for Phase 1 |
+| 4 | bot.py — command parser + all business logic | ✅ Complete |
+| Phase 1 | main.py — `/health`, `/command`, and `/match` test API | ✅ Complete |
+| Phase 1 | simulate.sh — end-to-end local logic test | ✅ Complete |
 | 5 | scheduler.py — APScheduler + match_time auto-delete | ⏳ |
-| 6 | main.py — FastAPI app + GET /webhook + POST /webhook | ⏳ |
+| 6 | main.py — Meta GET/POST webhook integration | ⏳ |
 | 7 | systemd service — keep bot running after SSH disconnect | ⏳ |
 | 8 | OCI Security List — open port 8000 for Meta webhook | ⏳ |
 | 9 | Meta Developer Console — register webhook URL | ⏳ |
